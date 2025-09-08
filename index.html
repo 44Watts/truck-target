@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>3C Store Fixtures - Truck Target</title>
+<style>
+  :root{
+    --bg:#0d1326;--fg:#e8f2ff;--accent:#d64b63;--muted:#93a3b8;
+  }
+  html,body{height:100%;margin:0;background:radial-gradient(1600px 800px at 50% -10%,#172043,var(--bg));color:var(--fg);font-family:Inter,system-ui,Segoe UI,Roboto,Arial,sans-serif}
+  .wrap{display:grid;grid-template-rows:auto 1fr auto;min-height:100%}
+  header,footer{display:flex;justify-content:space-between;align-items:center;padding:10px 14px}
+  header{gap:.75rem;border-bottom:1px solid rgba(255,255,255,.08)}
+  footer{gap:1rem;border-top:1px solid rgba(255,255,255,.08);font-size:.95rem;color:var(--muted)}
+  .pill{background:rgba(255,255,255,.08);padding:8px 10px;border-radius:999px}
+  .btn{background:var(--accent);color:white;border:none;border-radius:999px;padding:10px 14px;font-weight:600;cursor:pointer}
+  .btn:active{transform:translateY(1px)}
+  canvas{width:min(100vw,1000px);height:auto;max-height:70vh;display:block;margin:0 auto}
+  .legend{display:flex;gap:10px;align-items:center}
+  .dot{width:10px;height:10px;border-radius:50%}
+
+  /* Popups */
+  .modal{
+    position:fixed;inset:0;background:rgba(5,8,20,.65);
+    display:none;align-items:center;justify-content:center;padding:16px;z-index:50;
+  }
+  .modal.show{display:flex}
+  .card{
+    background:#0f1530;border:1px solid rgba(255,255,255,.12);border-radius:18px;
+    box-shadow:0 18px 60px rgba(0,0,0,.45);max-width:560px;width:100%;
+    padding:22px;
+  }
+  .card h2{margin:.2rem 0 .6rem;font-size:1.35rem;color:#cfe3ff}
+  .card p{color:#cbd6ea;margin:.25rem 0 .6rem;line-height:1.45}
+  .stars{font-size:32px;letter-spacing:2px;margin:.2rem 0 .6rem}
+  .row{display:flex;gap:12px;flex-wrap:wrap;margin:.2rem 0}
+  .cell{flex:1 1 140px;background:rgba(255,255,255,.06);border-radius:12px;padding:10px}
+  .cell b{display:block;color:#fff}
+  .right{display:flex;gap:10px;align-items:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="pill">Best: <span id="best">—</span>% off</div>
+    <div class="right">
+      <button id="help" class="btn" title="How to play">How to Play</button>
+      <button id="reset" class="btn">New Truck</button>
+    </div>
+  </header>
+
+  <main>
+    <canvas id="game" width="1000" height="520" aria-label="Cargo Fill Truck Game"></canvas>
+  </main>
+
+  <footer>
+    <div class="legend">
+      <span class="dot" style="background:var(--accent)"></span> Hold mouse / touch / Space to load cargo boxes. Release to stop.
+    </div>
+    <div>3C STORE FIXTURES</div>
+  </footer>
+</div>
+
+<!-- Start / Help modal -->
+<div id="startModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="startTitle">
+  <div class="card">
+    <h2 id="startTitle">How to Play</h2>
+    <p>🎯 Try to match the <b>target fill</b> shown in the sky.</p>
+    <p>Press and hold <b>Space</b> (or hold mouse/touch) to load crates into the trailer. Release to stop. Get as close as you can!</p>
+    <div class="row">
+      <div class="cell"><b>Target</b><span id="startTarget">—%</span></div>
+      <div class="cell"><b>Controls</b><span>Space / Mouse / Touch</span></div>
+      <div class="cell"><b>Scoring</b><span>±5% = ★★★, ±10% = ★★☆, ±20% = ★☆☆</span></div>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button id="startBtn" class="btn">Start</button>
+    </div>
+  </div>
+</div>
+
+<!-- Result modal -->
+<div id="resultModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="resTitle">
+  <div class="card">
+    <div class="stars" id="stars" aria-hidden="true">★★★</div>
+    <h2 id="resTitle">Accuracy: <span id="delta">0</span>% off</h2>
+    <div class="row">
+      <div class="cell"><b>Your Fill</b><span id="fillVal">0%</span></div>
+      <div class="cell"><b>Target</b><span id="targetVal">0%</span></div>
+      <div class="cell"><b>Best</b><span id="bestVal">—</span></div>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button id="next" class="btn">Next Truck</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const c = canvas.getContext('2d');
+
+  // Header bits
+  const bestEl   = document.getElementById('best');
+  const resetBtn = document.getElementById('reset');
+  const helpBtn  = document.getElementById('help');
+
+  // Start/help modal
+  const startModal   = document.getElementById('startModal');
+  const startTarget  = document.getElementById('startTarget');
+  const startBtn     = document.getElementById('startBtn');
+
+  // Result modal
+  const resultModal = document.getElementById('resultModal');
+  const deltaOut= document.getElementById('delta');
+  const fillOut = document.getElementById('fillVal');
+  const targetOut=document.getElementById('targetVal');
+  const bestOut = document.getElementById('bestVal');
+  const starsEl = document.getElementById('stars');
+  const nextBtn = document.getElementById('next');
+
+  const W = canvas.width, H = canvas.height;
+  const groundY = H - 80;
+
+  const trailer = { x: 220, y: groundY - 200, w: 620, h: 200, r: 10 };
+  const cab     = { x: 140, y: groundY - 150, w: 120, h: 150 };
+
+  let target = 0;
+  let filling = false;
+  let fillPct = 0;
+  let flowPerSec = 38;
+  let last = performance.now();
+  let locked = false;
+  let bestDelta = null;
+  let showStart = true;
+
+  function randTarget(){ return Math.floor(10 + Math.random()*80 + Math.random()*10); }
+  function rounded(n){ return Math.max(0, Math.min(100, Math.round(n))); }
+
+  function newTarget(){
+    target = randTarget();
+    startTarget.textContent = target + '%';
+  }
+
+  function resetRound(showHelp=false) {
+    target = randTarget();
+    fillPct = 0; filling = false; locked = false;
+    if (showHelp) showStartModal();
+  }
+
+  function showStartModal(){ startTarget.textContent = target + '%'; startModal.classList.add('show'); }
+  function hideStartModal(){ startModal.classList.remove('show'); }
+  function showResultModal(delta){
+    resultModal.classList.add('show');
+    deltaOut.textContent = String(delta);
+    fillOut.textContent = rounded(fillPct) + '%';
+    targetOut.textContent = target + '%';
+    bestOut.textContent = (bestDelta==null? '—' : (bestDelta + '% off'));
+    starsEl.textContent = starString(delta);
+  }
+  function hideResultModal(){ resultModal.classList.remove('show'); }
+
+  function starString(delta){
+    if (delta<=5) return '★★★';
+    if (delta<=10) return '★★☆';
+    if (delta<=20) return '★☆☆';
+    return '☆☆☆';
+  }
+
+  // First round
+  resetRound(true);
+
+  // Helpers
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x+r, y);
+    ctx.arcTo(x+w, y,   x+w, y+h, r);
+    ctx.arcTo(x+w, y+h, x,   y+h, r);
+    ctx.arcTo(x,   y+h, x,   y,   r);
+    ctx.arcTo(x,   y,   x+w, y,   r);
+    ctx.closePath();
+  }
+
+  function drawBackground() {
+    // Sky
+    const sky = c.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,'#7ec8ff');
+    sky.addColorStop(.6,'#bfe3ff');
+    sky.addColorStop(1,'#eaf6ff');
+    c.fillStyle = sky; c.fillRect(0,0,W,H);
+
+    // Clouds
+    c.fillStyle = 'rgba(255,255,255,.9)';
+    const cloud = (x,y,s) => {
+      c.beginPath();
+      c.ellipse(x,y, 50*s,30*s, 0, 0, Math.PI*2);
+      c.ellipse(x+40*s,y+5*s, 40*s,25*s, 0, 0, Math.PI*2);
+      c.ellipse(x-40*s,y+10*s, 40*s,25*s, 0, 0, Math.PI*2);
+      c.fill();
+    };
+    cloud(160,110,1.1); cloud(420,80,1.3); cloud(760,120,1.0);
+
+    // Hills
+    const hills = c.createLinearGradient(0, groundY-150, 0, groundY);
+    hills.addColorStop(0,'#4d6b4d'); hills.addColorStop(1,'#3a5a3a');
+    c.fillStyle = hills;
+    c.beginPath();
+    c.moveTo(0, groundY-40);
+    c.bezierCurveTo(200,groundY-140, 400,groundY-80, 600,groundY-120);
+    c.bezierCurveTo(800,groundY-160, 900,groundY-60, W,groundY-90);
+    c.lineTo(W,groundY); c.lineTo(0,groundY); c.closePath(); c.fill();
+
+    // Road
+    c.fillStyle = '#888b95'; c.fillRect(0,groundY-20,W,60);
+    c.fillStyle = '#e7e7e7'; for(let x=0;x<W;x+=70){ c.fillRect(x, groundY+7, 40, 6); }
+
+    // Foreground
+    c.fillStyle = '#2e874a'; c.fillRect(0, groundY+20, W, H-groundY-20);
+
+    // BIG TARGET in sky
+    const label = `TARGET: ${target}%`;
+    c.save();
+    c.font = '700 46px Inter, Arial, sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'top';
+    c.lineWidth = 6;
+    c.strokeStyle = 'rgba(0,0,0,.35)';
+    c.strokeText(label, W/2, 18);
+    c.fillStyle = '#ffffff';
+    c.fillText(label, W/2, 18);
+    c.restore();
+  }
+
+  function drawTruck() {
+    // Trailer body
+    c.save();
+    roundRect(c, trailer.x, trailer.y, trailer.w, trailer.h, trailer.r);
+    c.fillStyle = '#f7f8fb'; c.fill();
+    c.lineWidth = 3; c.strokeStyle = '#bcc7d6'; c.stroke();
+
+    // Clip interior to draw cargo boxes
+    c.clip();
+    drawBoxesFill();
+    c.restore();
+
+    // Trailer roof highlight
+    c.fillStyle = 'rgba(0,0,0,.06)';
+    c.fillRect(trailer.x, trailer.y-6, trailer.w, 6);
+
+    // 3C branding
+    c.save();
+    c.fillStyle = '#6d7a8c';
+    c.font = 'bold 34px Inter, Arial, sans-serif';
+    c.textBaseline = 'middle';
+    c.fillText('3C STORE FIXTURES', trailer.x + 24, trailer.y + 48);
+    c.fillStyle = '#d64b63';
+    c.fillRect(trailer.x + trailer.w - 92, trailer.y + 18, 74, 74);
+    c.fillStyle = 'white';
+    c.font = 'bold 42px Inter, Arial, sans-serif';
+    c.fillText('3C', trailer.x + trailer.w - 82, trailer.y + 58);
+    c.restore();
+
+    // Cab (simplified)
+    c.save();
+    roundRect(c, cab.x, cab.y, cab.w, cab.h, 14);
+    c.fillStyle = '#ffffff'; c.fill(); c.strokeStyle = '#bcc7d6'; c.lineWidth = 3; c.stroke();
+
+    // Windshield
+    c.fillStyle = '#1b2635';
+    c.beginPath();
+    c.moveTo(cab.x+18, cab.y+25);
+    c.lineTo(cab.x+92, cab.y+25);
+    c.lineTo(cab.x+92, cab.y+70);
+    c.lineTo(cab.x+40, cab.y+70);
+    c.closePath(); c.fill();
+
+    // Door
+    c.fillStyle = '#e9eef6'; c.fillRect(cab.x+70, cab.y+72, 38, 58);
+
+    // Accent panel
+    c.fillStyle = '#d64b63';
+    c.beginPath();
+    c.moveTo(cab.x+0, cab.y+90);
+    c.lineTo(cab.x+50, cab.y+90);
+    c.lineTo(cab.x+85, cab.y+150);
+    c.lineTo(cab.x+0, cab.y+150);
+    c.closePath(); c.fill();
+
+    // Gap box to trailer
+    c.fillStyle = '#cfd7e2'; c.fillRect(cab.x+cab.w, cab.y+40, 20, 90);
+
+    // Wheels
+    function wheel(x){
+      c.beginPath(); c.arc(x, groundY, 26, 0, Math.PI*2); c.fillStyle='#1c2230'; c.fill();
+      c.beginPath(); c.arc(x, groundY, 12, 0, Math.PI*2); c.fillStyle='#c4ccd8'; c.fill();
+    }
+    wheel(cab.x+40); wheel(cab.x+100);
+    wheel(trailer.x+120); wheel(trailer.x+180); wheel(trailer.x+520); wheel(trailer.x+580);
+    c.restore();
+  }
+
+  // Draw stacked boxes to match fillPct
+  function drawBoxesFill(){
+    const pad = 10;
+    const innerX = trailer.x + pad, innerY = trailer.y + pad;
+    const innerW = trailer.w - pad*2, innerH = trailer.h - pad*2;
+
+    // Box size + gap
+    const boxW = 28, boxH = 20, gap = 3;
+    const cols = Math.max(1, Math.floor((innerW + gap)/(boxW + gap)));
+    const rows = Math.max(1, Math.floor((innerH + gap)/(boxH + gap)));
+    const total = cols * rows;
+
+    const boxesNeeded = Math.floor(total * (fillPct/100));
+
+    // Draw from bottom-left upward
+    let drawn = 0;
+    for (let r = rows-1; r >= 0; r--) {
+      for (let col = 0; col < cols; col++) {
+        if (drawn >= boxesNeeded) return;
+        const x = innerX + col * (boxW + gap);
+        const y = innerY + r   * (boxH + gap);
+
+        const shade = 190 + ((col + r*13) % 20);
+        c.fillStyle = `rgb(${shade}, ${shade-20}, ${shade-40})`;
+        c.fillRect(x, y, boxW, boxH);
+
+        // Border
+        c.strokeStyle = 'rgba(0,0,0,.45)';
+        c.lineWidth = 1.2;
+        c.strokeRect(x+.5, y+.5, boxW-1, boxH-1);
+
+        // Slats
+        c.strokeStyle = 'rgba(0,0,0,.25)';
+        c.beginPath();
+        c.moveTo(x+6, y);   c.lineTo(x+6, y+boxH);
+        c.moveTo(x+boxW-6, y); c.lineTo(x+boxW-6, y+boxH);
+        c.stroke();
+
+        // Strap / stencil
+        c.fillStyle = 'rgba(0,0,0,.1)';
+        c.fillRect(x, y+boxH/2-2, boxW, 4);
+
+        drawn++;
+      }
+    }
+  }
+
+  function render(){
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - last)/1000);
+    last = now;
+
+    if (filling && !locked) {
+      fillPct += flowPerSec * dt;
+      if (fillPct >= 100) { fillPct = 100; filling = false; locked = true; onRelease(); }
+    }
+
+    drawBackground();
+    drawTruck();
+
+    requestAnimationFrame(render);
+  }
+
+  function onPress(){ if (!locked) filling = true; }
+  function onRelease(){
+    if (locked) return;
+    filling = false; locked = true;
+
+    const delta = Math.abs(rounded(fillPct) - target);
+    if (bestDelta === null || delta < bestDelta) bestDelta = delta;
+    bestEl.textContent = String(bestDelta) + '% off';
+
+    showResultModal(delta);
+  }
+
+  // Controls
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); onPress(); });
+  window.addEventListener('pointerup',   e => { e.preventDefault(); onRelease(); });
+
+  // Keyboard
+  let spaceHeld = false;
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); if (!spaceHeld){ spaceHeld = true; onPress(); } }
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'Space') { e.preventDefault(); spaceHeld = false; onRelease(); }
+  });
+
+  // Buttons
+  resetBtn.addEventListener('click', () => resetRound(false));
+  nextBtn.addEventListener('click', () => { hideResultModal(); resetRound(false); });
+  startBtn.addEventListener('click', () => { hideStartModal(); });
+  helpBtn.addEventListener('click', () => { showStartModal(); });
+
+  // Kick off
+  render();
+})();
+</script>
+</body>
+</html>
